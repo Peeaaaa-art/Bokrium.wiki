@@ -1,5 +1,3 @@
-<img src="https://r2cdn.perplexity.ai/pplx-full-logo-primary-dark%402x.png" style="height:64px;margin-right:32px"/>
-
 ## Fly.io マシンの自動起動・停止スケジュール
 
 ### 概要
@@ -123,6 +121,5 @@ Fly.io ダッシュボードの **Activity** ログや、`flyctl machines list -
 
 
 ---- 
-
-以上です。必要に応じてプロジェクト固有の情報（アプリ名、リージョンなど）を追記してください。
+<img src="https://r2cdn.perplexity.ai/pplx-full-logo-primary-dark%402x.png" style="height:64px;margin-right:32px"/>
 
