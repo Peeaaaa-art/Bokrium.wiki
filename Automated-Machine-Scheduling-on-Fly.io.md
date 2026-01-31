@@ -120,6 +120,5 @@ Fly.io ダッシュボードの **Activity** ログや、`flyctl machines list -
 | マシンが起動しない           | 手動で停止したマシンが残っている | `flyctl machines list` で確認し、手動で `start` |
 
 
----- 
-<img src="https://r2cdn.perplexity.ai/pplx-full-logo-primary-dark%402x.png" style="height:64px;margin-right:32px"/>
+
 
