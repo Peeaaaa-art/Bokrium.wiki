@@ -1,124 +1,91 @@
-## Fly.io マシンの自動起動・停止スケジュール
+## Fly.io マシンの夜間省コスト運用（GitHub Actions）
 
 ### 概要
 
-夜間（深夜1時〜朝8時）はアクセスが少ないため、全マシンを自動停止してコストを削減し、日中は常時起動してレスポンスを高速に保つ運用を GitHub Actions で実現しています。
+日本時間の夜間（01:00〜08:00）は `min_machines_running` を `0` に切り替え、必要に応じて全マシン停止してコストを抑えます。  
+朝（08:00）には `min_machines_running` を `1` に戻し、全マシンを起動して日中の応答性を確保します。
 
 ### 運用スケジュール
 
-| 時間帯              | 動作      | 目的                     |
-| :--------------- | :------ | :--------------------- |
-| **毎日 JST 01:00** | 全マシンを停止 | 夜間のコスト削減（CPU/RAM課金を停止） |
-| **毎日 JST 08:00** | 全マシンを起動 | 日中のレスポンス高速化・安定稼働       |
+| 時間帯 | 動作 | 目的 |
+| :-- | :-- | :-- |
+| **毎日 JST 01:00** | `min_machines_running=0` を反映 + 全マシン停止 | 夜間の待機コスト削減 |
+| **毎日 JST 08:00** | `min_machines_running=1` を反映 + 全マシン起動 | 日中の応答性確保 |
 
 ### 仕組み
 
-GitHub Actions の `cron` スケジュール機能を使い、Fly.io の `flyctl machine stop/start` コマンドを定時実行しています。
+対象ワークフロー: `/Users/hayashiakira/workspace/__Bokrium/Bokrium/.github/workflows/fly-sleep.yml`
 
-**ワークフローファイル**: `.github/workflows/fly_machines_schedule.yml`
+- `cron` と `workflow_dispatch` の両方に対応
+- `mode`（`night` / `day`）を解決し、値を厳密バリデーション（不正値は `exit 1`）
+- `fly.toml` から一時ファイル `fly.schedule.toml` を生成し、`min_machines_running` を時間帯ごとに置換
+- 現在イメージは決定的に取得
+  - 第1候補: `flyctl releases --app bokrium --image --json` の最新リリース
+  - フォールバック: `flyctl machines list --json` を更新時刻順でソートして最新機体のイメージ
+- `flyctl deploy --config fly.schedule.toml --image ... --skip-release-command --update-only --strategy immediate` で、再ビルドを避けつつ設定反映
+- 最後に夜は `stop`、朝は `start` を実行して即時反映
+
+### ワークフロー例（要点）
 
 ```yaml
-name: Fly Machines Schedule
-
 on:
   schedule:
-    - cron: '0 16 * * *' # 日本時間 01:00（UTC 16:00）
-    - cron: '0 23 * * *' # 日本時間 08:00（UTC 23:00）
-  workflow_dispatch: # 手動実行も可能
-
-jobs:
-  schedule_machines:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: superfly/flyctl-actions/setup-flyctl@master
-
-      # 夜間：全マシン停止
-      - name: Night Mode (stop all machines)
-        if: github.event.schedule == '0 16 * * *' || github.event_name == 'workflow_dispatch'
-        run: |
-          IDS=$(flyctl machines list --app bokrium --json | jq -r '.[].id' | tr '\n' ' ')
-          echo "Stopping machines: $IDS"
-          flyctl machine stop $IDS --app bokrium
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-
-      # 朝：全マシン起動
-      - name: Day Mode (start all machines)
-        if: github.event.schedule == '0 23 * * *'
-        run: |
-          IDS=$(flyctl machines list --app bokrium --json | jq -r '.[].id' | tr '\n' ' ')
-          echo "Starting machines: $IDS"
-          flyctl machine start $IDS --app bokrium
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+    - cron: '0 16 * * *' # JST 01:00
+    - cron: '0 23 * * *' # JST 08:00
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [night, day]
 ```
 
+```yaml
+- name: Resolve mode and min_machines_running
+  run: |
+    # mode 解決後に厳密チェック
+    case "$MODE" in
+      night) MIN_MACHINES=0 ;;
+      day)   MIN_MACHINES=1 ;;
+      *) echo "Invalid mode: '$MODE'. Expected 'night' or 'day'."; exit 1 ;;
+    esac
+```
 
 ### 必要な設定
 
-#### 1. Fly.io API トークンの登録
+1. GitHub Secrets  
+- `FLY_API_TOKEN` を登録（`fly auth token` で取得）
 
-GitHub リポジトリの **Settings → Secrets and variables → Actions** に以下のシークレットを追加してください。
-
-- **Name**: `FLY_API_TOKEN`
-- **Secret**: `fly auth token` コマンドで取得したトークン
-
-
-#### 2. fly.toml の設定
-
-自動停止・起動の機能を GitHub Actions 側で完全に制御するため、`fly.toml` では自動スケーリング機能をオフにしています。
+2. `fly.toml` の基準設定  
+対象: `/Users/hayashiakira/workspace/__Bokrium/Bokrium/fly.toml`
 
 ```toml
 [http_service]
-  internal_port = 8080
-  force_https = true
-  auto_stop_machines = "off"   # 自動停止を無効化
-  auto_start_machines = false  # 自動起動を無効化
-  min_machines_running = 1     # デプロイ時の基準台数
-  processes = ['app']
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 1
 ```
 
+補足: `min_machines_running=1` は日中の基準値です。夜間はワークフローで `0` を反映します。
 
-### 動作確認方法
+### 動作確認
 
-#### 手動テスト
-
-GitHub の **Actions** タブから、以下の手順で動作をテストできます。
-
-1. `Fly Machines Schedule` ワークフローを選択
-2. 「Run workflow」ボタンをクリック
-3. 実行ログで `successfully stopped` または起動完了のメッセージを確認
-
-#### 自動実行の確認
-
-- **夜間停止**: 翌日の 01:00 以降、Actions タブで「Night Mode」ジョブが自動実行されていることを確認
-- **朝の起動**: 同日の 08:00 以降、「Day Mode」ジョブが自動実行されていることを確認
-
-Fly.io ダッシュボードの **Activity** ログや、`flyctl machines list --app bokrium` コマンドでもマシンの状態を確認できます。
-
-### 期待されるコスト削減効果
-
-- **削減率**: 約 30%
-- **削減の仕組み**: 夜間7時間（全体の約29%）の CPU/RAM 課金が完全にゼロになります
-- **課金が残る部分**: ルートファイルシステム（ストレージ）の維持費は継続します
-
+1. GitHub Actions で `Fly Machines Schedule` を手動実行  
+2. `mode=night` / `mode=day` を選択して実行  
+3. ログで以下を確認  
+- `min_machines_running = 0` または `1` の反映
+- `Using image: ...`（イメージ解決）
+- 夜: `machine stop`、朝: `machine start`
 
 ### 注意事項
 
-- GitHub Actions の cron は、混雑状況により数分〜最大30分程度遅延する場合があります
-- 朝9時の `cron-job.org` によるメール配信は、マシンが既に8時に起動済みのため、遅延なく処理されます
-- マシンの追加・削除があっても、`flyctl machines list` で自動的に最新のIDを取得するため、ワークフローの修正は不要です
-
+- GitHub Actions の `cron` は数分程度の遅延が発生する場合があります。
+- 夜間にアクセスがあればマシンは起動しますが、`min_machines_running=0` のためアイドル後は維持台数をゼロに戻せます。
+- コスト削減率は夜間トラフィック量で変動します（完全無アクセス時に効果最大）。
 
 ### トラブルシューティング
 
-| 問題                  | 原因               | 対処法                                     |
-| :------------------ | :--------------- | :-------------------------------------- |
-| Actions が実行されない     | cron の時刻設定ミス     | UTC 時刻で正しく指定されているか確認                    |
-| `FLY_API_TOKEN` エラー | トークンの未登録・期限切れ    | `fly auth token` で再取得し、Secrets を更新      |
-| マシンが起動しない           | 手動で停止したマシンが残っている | `flyctl machines list` で確認し、手動で `start` |
-
-
-<img src="https://r2cdn.perplexity.ai/pplx-full-logo-primary-dark%402x.png" style="height:64px;margin-right:32px"/>
-
+| 問題 | 原因 | 対処 |
+| :-- | :-- | :-- |
+| ワークフロー失敗（Invalid mode） | `mode` が `day/night` 以外 | `workflow_dispatch` 入力を `day` か `night` に修正 |
+| `FLY_API_TOKEN` エラー | Token 未設定・失効 | `fly auth token` を再発行して Secrets 更新 |
+| イメージ解決失敗 | releases/machines 情報取得不可 | `flyctl releases --app bokrium --image --json` と `flyctl machines list --app bokrium --json` を確認 |
